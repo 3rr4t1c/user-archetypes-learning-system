@@ -205,3 +205,53 @@ def test_confidence_scores_is_pure_and_vectorised():
     assert conf.shape == (4,)
     assert np.all(np.diff(conf) >= 0)  # monotone in volume
     assert np.all((conf >= 0) & (conf <= 1))
+
+
+# ------------------------------------------------------- components + weights
+
+
+def test_components_recombined_with_default_weights_reproduce_confidence():
+    """The sensitivity sweep re-weights dumped components. That is only valid if the
+    components combined at the default weights give exactly what confidence() gives."""
+    from arles.features import combine_confidence, DEFAULT_CONFIDENCE_WEIGHTS
+    actions = [repost(f"u{i % 7}", f"p{i}", f"a{i % 3}", i * 40) for i in range(120)]
+    fx = build(actions)
+    ids_c, conf = fx.confidence()
+    ids_k, v, r, l = fx.confidence_components()
+    assert ids_c == ids_k
+    assert np.allclose(combine_confidence(v, r, l, DEFAULT_CONFIDENCE_WEIGHTS), conf)
+    assert DEFAULT_CONFIDENCE_WEIGHTS == (0.5, 0.3, 0.2)
+
+
+def test_each_component_is_in_the_unit_interval():
+    actions = [repost(f"u{i % 5}", f"p{i}", f"a{i % 2}", i * 30) for i in range(80)]
+    _, v, r, l = build(actions).confidence_components()
+    for comp in (v, r, l):
+        assert np.all(comp >= 0.0) and np.all(comp <= 1.0)
+
+
+def test_reweighting_changes_confidence_but_not_features():
+    """Confidence is a gate only: varying its weights must leave the feature matrix
+    untouched. This is the property the whole sensitivity analysis rests on."""
+    from arles.features import combine_confidence
+    actions = [repost(f"u{i % 6}", f"p{i}", f"a{i % 2}", i * 25) for i in range(90)]
+    fx = build(actions)
+    _, X_before = fx.finish()
+    _, v, r, l = fx.confidence_components()
+    c_default = combine_confidence(v, r, l, (0.5, 0.3, 0.2))
+    c_volume = combine_confidence(v, r, l, (1.0, 0.0, 0.0))
+    assert not np.allclose(c_default, c_volume)  # weights matter for the gate
+    _, X_after = fx.finish()
+    assert np.array_equal(X_before, X_after)      # ...but never for the scores
+
+
+def test_volume_only_weights_equal_the_volume_component():
+    from arles.features import combine_confidence
+    actions = [repost(f"u{i % 4}", f"p{i}", "a", i * 50) for i in range(60)]
+    _, v, r, l = build(actions).confidence_components()
+    assert np.allclose(combine_confidence(v, r, l, (1.0, 0.0, 0.0)), v)
+
+
+def test_empty_components_are_empty():
+    ids, v, r, l = build([]).confidence_components()
+    assert ids == [] and v.shape == (0,) and r.shape == (0,) and l.shape == (0,)

@@ -174,6 +174,8 @@ coordination signal in O(users) instead.
 | `scripts/make_figures.py` | Score every window on one frozen fit and produce the archetype-prevalence figure plus the tables behind it (`windows.csv`, `prevalence.csv`, `features.csv`). Diagnostics go to `figures/diagnostics/`. |
 | `scripts/prevalence_test.py` | Two-proportion test of pre- vs post-event prevalence, per axis per event. Reads `prevalence.csv`; no archive pass. |
 | `scripts/paired_test.py` | Incumbent paired Wilcoxon on per-user scores, for testing whether the same accounts changed. |
+| `scripts/dump_windows.py` | One pass saving every user's features and the three unweighted confidence ingredients per window, so the gate can be re-tuned without the archive. |
+| `scripts/sensitivity.py` | Sweep the confidence threshold and weights from a dump; re-gates, re-fits and re-tests each configuration. Writes the appendix table (`.tex`), figure and a stability summary. |
 | `scripts/check_reshare_density.py` | Can your data support the super-spreader axis? Reports reshares per author and the h-index distribution, per window. |
 | `scripts/tune_time_aware.py` | Re-fit (α, δ) for the TASH-Index and TAI-Score on *your* data, by the nDCG grid search of the original paper. |
 | `scripts/analyse_tuning.py` | Re-read a saved tuning surface in seconds, without touching the archive. |

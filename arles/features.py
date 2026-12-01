@@ -361,9 +361,39 @@ class FeatureExtractor:
         Authors who are reshared but never act themselves have no activity of their own;
         the reshares they received are what we have seen of them, so those count.
         """
+        ids, counts, first, last = self._activity_stats()
+        if not ids:
+            return [], np.zeros(0, dtype=np.float64)
+        conf = confidence_scores(
+            counts, first, last, self.window_start, self.window_end
+        )
+        return ids, conf
+
+    def confidence_components(
+        self,
+    ) -> Tuple[List[str], np.ndarray, np.ndarray, np.ndarray]:
+        """(user_ids, volume, recency, lifespan), each in [0,1], aligned with finish().
+
+        The unweighted ingredients of confidence(). Dumped once per window by
+        scripts/dump_windows.py so that the confidence weights and threshold can be
+        swept by scripts/sensitivity.py without re-reading the archive.
+        """
+        ids, counts, first, last = self._activity_stats()
+        if not ids:
+            z = np.zeros(0, dtype=np.float64)
+            return [], z, z.copy(), z.copy()
+        v, r, l = confidence_components(
+            counts, first, last, self.window_start, self.window_end
+        )
+        return ids, v, r, l
+
+    def _activity_stats(self) -> Tuple[List[str], np.ndarray, np.ndarray, np.ndarray]:
+        """Per user: (ids, total activity, first seen, last seen), the raw material of
+        confidence. Users who only received reshares count those as their activity."""
         n_actors = len(self._actor_ids)
         if n_actors == 0:
-            return [], np.zeros(0, dtype=np.float64)
+            z = np.zeros(0, dtype=np.float64)
+            return [], z, z.copy(), z.copy()
 
         window_start_ts = self.window_start.timestamp()
         counts = np.zeros(n_actors, dtype=np.float64)
@@ -395,11 +425,7 @@ class FeatureExtractor:
         unseen = ~np.isfinite(first)
         first[unseen] = window_start_ts
         last[unseen] = window_start_ts
-
-        conf = confidence_scores(
-            counts, first, last, self.window_start, self.window_end
-        )
-        return list(self._actor_ids), conf
+        return list(self._actor_ids), counts, first, last
 
     def save_buffer(self, path: str) -> None:
         """Persist the pass-2 buffer so a window never has to be re-read.
@@ -614,6 +640,70 @@ class FeatureExtractor:
             )
 
 
+#: The confidence weights: (volume, recency, lifespan). An interpretable ordering, not a
+#: tuned optimum -- volume is the most direct measure of how much of an account was
+#: observed, recency and lifespan are smaller corrections. Confidence is only an
+#: inclusion gate and never enters the archetype scores, so these weights decide which
+#: borderline users are retained and nothing else; scripts/sensitivity.py sweeps them.
+DEFAULT_CONFIDENCE_WEIGHTS = (0.5, 0.3, 0.2)
+
+
+def confidence_components(
+    activity: np.ndarray,
+    first_seen: np.ndarray,
+    last_seen: np.ndarray,
+    window_start: datetime,
+    window_end: datetime,
+    reference_activity: int = 10,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The three ingredients of confidence, each in [0,1], before weighting.
+
+    volume     log-scaled total actions, saturating at 2 * reference_activity
+    recency    time since last activity, measured to the window's end
+    lifespan   total days observed, as a fraction of the window
+
+    Exposed separately so the weights can be varied without recomputing anything: the
+    parameter-sensitivity analysis dumps these once per window and re-weights them.
+
+    Both time terms are measured against the window and normalised by its duration,
+    never against the wall clock. Two bugs motivated that: using datetime.now() as the
+    reference made a 2024 window score recency ~5e-10 for every user (so a >=0.5 gate
+    rejected 100% of them, and the result depended on the date of the run); and
+    normalising both terms by a hard-coded 30 days against a 5-day window squashed
+    recency into [0.85, 1] and lifespan into [0, 0.167], so neither discriminated and
+    the documented 30%/20% weights did nothing.
+    """
+    n = len(activity)
+    if n == 0:
+        z = np.zeros(0, dtype=np.float64)
+        return z, z.copy(), z.copy()
+
+    window_days = max((window_end - window_start).total_seconds() / 86400.0, 1e-9)
+    end_ts = window_end.timestamp()
+
+    volume = np.minimum(
+        1.0, np.log1p(activity) / math.log1p(2 * reference_activity)
+    )
+    days_since = np.maximum(0.0, (end_ts - last_seen) / 86400.0)
+    recency = np.exp(-days_since / (window_days / 3.0))
+    lifespan = np.minimum(
+        1.0, np.maximum(0.0, last_seen - first_seen) / 86400.0 / window_days
+    )
+    return volume, recency, lifespan
+
+
+def combine_confidence(
+    volume: np.ndarray,
+    recency: np.ndarray,
+    lifespan: np.ndarray,
+    weights: Tuple[float, float, float] = DEFAULT_CONFIDENCE_WEIGHTS,
+) -> np.ndarray:
+    """Weighted sum of the components, clipped to [0,1]. Weights need not sum to one."""
+    wv, wr, wl = weights
+    conf = wv * volume + wr * recency + wl * lifespan
+    return np.clip(conf, 0.0, 1.0)
+
+
 def confidence_scores(
     activity: np.ndarray,
     first_seen: np.ndarray,
@@ -621,6 +711,7 @@ def confidence_scores(
     window_start: datetime,
     window_end: datetime,
     reference_activity: int = 10,
+    weights: Tuple[float, float, float] = DEFAULT_CONFIDENCE_WEIGHTS,
 ) -> np.ndarray:
     """How much evidence supports each user's vector, in [0,1].
 
@@ -634,29 +725,9 @@ def confidence_scores(
     account act 500 times and it chose not to reshare, which makes its low amplifier
     score a measurement rather than an absence of data.
 
-    Both time terms are measured against the window and normalised by its duration,
-    never against the wall clock. Two bugs motivated that: using datetime.now() as the
-    reference made a 2024 window score recency ~5e-10 for every user (so a >=0.5 gate
-    rejected 100% of them, and the result depended on the date of the run); and
-    normalising both terms by a hard-coded 30 days against a 5-day window squashed
-    recency into [0.85, 1] and lifespan into [0, 0.167], so neither discriminated and
-    the documented 30%/20% weights did nothing.
+    See confidence_components for the terms and combine_confidence for the weighting.
     """
-    n = len(activity)
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
-
-    window_days = max((window_end - window_start).total_seconds() / 86400.0, 1e-9)
-    end_ts = window_end.timestamp()
-
-    volume = np.minimum(
-        1.0, np.log1p(activity) / math.log1p(2 * reference_activity)
+    v, r, l = confidence_components(
+        activity, first_seen, last_seen, window_start, window_end, reference_activity
     )
-    days_since = np.maximum(0.0, (end_ts - last_seen) / 86400.0)
-    recency = np.exp(-days_since / (window_days / 3.0))
-    lifespan = np.minimum(
-        1.0, np.maximum(0.0, last_seen - first_seen) / 86400.0 / window_days
-    )
-
-    conf = 0.5 * volume + 0.3 * recency + 0.2 * lifespan
-    return np.clip(conf, 0.0, 1.0)
+    return combine_confidence(v, r, l, weights)

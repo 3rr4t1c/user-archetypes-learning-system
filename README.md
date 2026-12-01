@@ -67,7 +67,7 @@ python -m arles.mappers.bluesky /path/to/raw_export canonical.csv --start 2024-1
 ```bash
 conda env create -f environment.yml
 conda activate arles
-pytest            # ~250 tests, a couple of seconds
+pytest            # ~270 tests, a couple of seconds
 ```
 
 Runtime needs **numpy** only. `scipy` (paired statistics), `tqdm` (progress bars) and
@@ -176,6 +176,7 @@ coordination signal in O(users) instead.
 | `scripts/paired_test.py` | Incumbent paired Wilcoxon on per-user scores, for testing whether the same accounts changed. |
 | `scripts/dump_windows.py` | One pass saving every user's features and the three unweighted confidence ingredients per window, so the gate can be re-tuned without the archive. |
 | `scripts/sensitivity.py` | Sweep the confidence threshold and weights from a dump; re-gates, re-fits and re-tests each configuration. Writes the appendix table (`.tex`), figure and a stability summary. |
+| `scripts/overlap_test.py` | Does the pre/post test depend on the users present in both windows? Repeats it with an overlap-corrected variance, with the common users removed, and on the common users only (McNemar). Reads a dump and the frozen fit; writes `overlap_test.csv` and the appendix table (`.tex`). |
 | `scripts/check_reshare_density.py` | Can your data support the super-spreader axis? Reports reshares per author and the h-index distribution, per window. |
 | `scripts/tune_time_aware.py` | Re-fit (α, δ) for the TASH-Index and TAI-Score on *your* data, by the nDCG grid search of the original paper. |
 | `scripts/analyse_tuning.py` | Re-read a saved tuning surface in seconds, without touching the archive. |
@@ -191,6 +192,20 @@ python scripts/prevalence_test.py figures/prevalence.csv --out figures/prevalenc
 The first scores every window on one pooled fit, applies the confidence gate (0.3 by
 default), and writes `fig_archetype_prevalence.pdf` with the tables behind it; the second
 runs the significance test. Both are deterministic and the second needs no archive pass.
+
+The two appendix analyses run from a per-window dump, written once from the archive:
+
+```bash
+python scripts/dump_windows.py /path/to/archive --out figures/dump
+python scripts/sensitivity.py figures/dump --out figures/
+python scripts/overlap_test.py figures/dump --fit figures/archetype_fit.json \
+    --out figures/overlap_test.csv --tex figures/overlap_table.tex
+```
+
+`sensitivity.py` sweeps the confidence threshold and weights. `overlap_test.py` answers a
+different question: the two-proportion test compares two cross-sections, and users who
+pass the gate in both windows are counted in both, so it checks that the result holds
+when that overlap is corrected for or removed.
 
 ---
 
@@ -241,7 +256,7 @@ arles/
   prevalence.py  head statistics for a rare class: prevalence, tails, concentration
   tuning.py      re-fitting (alpha, delta) by nDCG grid search
 scripts/         figures, statistics, diagnostics and fitting, all runnable standalone
-tests/           ~250 tests; most pin a bug that actually shipped
+tests/           ~270 tests; most pin a bug that actually shipped
 ```
 
 ---
